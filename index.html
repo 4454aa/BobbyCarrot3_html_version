@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Bobby Carrot 3: Evolution</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div id="menu-screen">
+        <h1 style="color:#e67e22;">BOBBY CARROT 3</h1>
+        <div class="save-controls">
+            <button class="btn-main" onclick="app.exportSave()">📤 Export Save</button>
+            <button class="btn-main" onclick="document.getElementById('file-input').click()">📥 Import Save</button>
+            <input type="file" id="file-input" style="display:none" onchange="app.importSave(this)">
+        </div>
+        <div class="level-grid-wrapper">
+            <div class="level-grid" id="level-grid"></div>
+        </div>
+    </div>
+    <div id="game-screen" class="hidden">
+        <div id="hud">
+            <div class="hud-left">
+                <div class="hud-row">
+                    <span>LEVEL <b id="disp-level">1-1</b></span>
+                    <span id="replay-badge" class="replay-badge hidden">REPLAY</span>
+                    <span style="margin-left:10px">★ <b id="disp-stars">0/0</b></span>
+                </div>
+                <div class="keys-panel">
+                    <canvas id="k-r" class="key-icon" width="15" height="25" title="Red Key"></canvas>
+                    <canvas id="k-g" class="key-icon" width="15" height="25" title="Green Key"></canvas>
+                    <canvas id="k-y" class="key-icon" width="15" height="25" title="Yellow Key"></canvas>
+                    <canvas id="k-dive" class="key-icon" width="27" height="32" title="Dive Equip"></canvas>
+                </div>
+            </div>
+            <div class="hud-right">
+                <div class="hud-stat">👣 <b id="disp-steps">0</b></div>
+                <div class="hud-stat">⏱ <b id="disp-time">00:00</b></div>
+                <div class="hud-controls">
+                    <button id="btn-speed" class="btn-mini" onclick="app.toggleSpeed()">x1</button>
+                    <button id="btn-pause" class="btn-mini" onclick="app.togglePause()">II</button>
+                </div>
+            </div>
+        </div>
+        <div id="game-container">
+            <canvas id="gameCanvas" width="256" height="256"></canvas>
+        </div>
+        <div id="controls">
+            <div class="dpad">
+                <button id="btn-up" class="btn up">▲</button>
+                <button id="btn-left" class="btn left">◀</button>
+                <button id="btn-down" class="btn down">▼</button>
+                <button id="btn-right" class="btn right">▶</button>
+            </div>
+        </div>
+    </div>
+    <div id="overlay" class="hidden">
+        <div class="msg-box">
+            <h2 id="msg-title">提示</h2>
+            <p id="msg-text">内容</p>
+            <div style="margin-top:20px; display:flex; gap:10px; justify-content:center;">
+                <button onclick="app.showMenu()">Menu</button>
+                <button id="btn-retry" onclick="app.restart()">Retry</button>
+                <button id="btn-next" onclick="app.nextLevel()">Next</button>
+            </div>
+        </div>
+    </div>
+    <script src="js/levels.js"></script>
+    <script src="js/game.js"></script>
+</body>
+
+</html>
