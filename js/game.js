@@ -1,6 +1,6 @@
 // ============================================================
 // Bobby Carrot 3: Evolution — HTML5 Game Engine
-// All mechanics verified against Java source (a.java)
+// Mobile rules plus PC rules verified from the preserved EXE; see docs/QUICK_ALIGNMENT_REVIEW.zh-CN.md.
 // ============================================================
 
 const CFG = { TILE_SIZE: 32, ANIM_SPEED: 500, IDLE_TIME: 3000 };
@@ -36,7 +36,11 @@ const DIR = { LEFT: 0, UP: 1, RIGHT: 2, DOWN: 3 };
 const VEC = [[-1, 0], [0, -1], [1, 0], [0, 1]];
 const LEAF_DIR = { LEFT: 0, RIGHT: 1, UP: 2, DOWN: 3, STOP: 4 };
 const LEAF_VEC = [[-1, 0], [1, 0], [0, -1], [0, 1], [0, 0]];
-const PACK_NAMES = { 1:'First Steps', 2:'Resort Island', 3:'Aquapark', 4:'White Water', 5:'Expedition', 6:'Meander', 7:'Homesickness' };
+const PC_BANK_BLOCKED = {
+    14: [DIR.LEFT], 15: [DIR.UP], 16: [DIR.RIGHT], 17: [DIR.DOWN],
+    86: [DIR.RIGHT, DIR.DOWN], 87: [DIR.LEFT, DIR.DOWN],
+    94: [DIR.RIGHT, DIR.UP], 95: [DIR.LEFT, DIR.UP]
+};
 
 // BC3 legend: single-char tile mapping for rows-format levels
 // Style matches BC2 (ref/js/game.js): uppercase=locks/special, lowercase=keys/directions
@@ -54,6 +58,7 @@ const BC3_LEGEND = {
     'D': 42, 'B': 43,                                // dive equipment, bank
     '~': 44, 'L': 45, 'O': 46, 'Z': 47,             // water, leaf, leaf-on-water, water switch
     'd': 48, 'u': 49, 'r': 50, 'l': 51,             // water currents ↓↑→←
+    'egg': 62, 'egg-used': 63,                      // PC: egg-laying ground -> egg, blocks re-entry
 };
 
 // ============================================================
@@ -61,15 +66,18 @@ const BC3_LEGEND = {
 // ============================================================
 const SaveManager = {
     KEY: 'bobby3_save_v1', data: {},
+    // Keep all old scores intact. Changed PC rules have independent records.
+    recordKey(lvl) { return LEVEL_META[lvl]?.ruleset === 'pc' ? `${lvl}@pc-1` : lvl; },
     init() { const s = localStorage.getItem(this.KEY); if (s) { try { this.data = JSON.parse(s); } catch { this.data = {}; } } },
     submit(lvl, time, steps, history) {
-        const old = this.data[lvl];
+        const key = this.recordKey(lvl);
+        const old = this.data[key];
         if (!old || steps < old.steps || (steps === old.steps && time < old.time)) {
-            this.data[lvl] = { passed: true, time, steps, history, date: Date.now() };
+            this.data[key] = { passed: true, time, steps, history, date: Date.now(), ruleset: LEVEL_META[lvl]?.ruleset || 'mobile' };
             localStorage.setItem(this.KEY, JSON.stringify(this.data));
         }
     },
-    get(lvl) { return this.data[lvl] || null; }
+    get(lvl) { return this.data[this.recordKey(lvl)] || null; }
 };
 SaveManager.init();
 
@@ -79,7 +87,7 @@ SaveManager.init();
 const Assets = {
     imgs: {},
     sources: {
-        tileset: 'src/tileset.png', tide: 'src/tile_tide.png',
+        tileset: 'src/tileset.png', pcTiles: 'src/pc_tiles.jpg', tide: 'src/tile_tide.png',
         idle: 'src/bobby_idle.png',
         move_l: 'src/bobby_left.png', move_r: 'src/bobby_right.png',
         move_u: 'src/bobby_up.png', move_d: 'src/bobby_down.png',
@@ -103,7 +111,7 @@ const Game = {
     canvas: null, ctx: null, frameTick: 0,
 
     state: {
-        currentLevel: '1-1', mapData: [], width: 16, height: 16,
+        currentLevel: '1-1', ruleset: 'mobile', mapData: [], width: 16, height: 16,
         bobby: { gridX: 0, gridY: 0, direction: DIR.DOWN },
         animation: { isActive: false, type: 'IDLE', timer: 0, px0: 0, py0: 0, px1: 0, py1: 0 },
         starsCollected: 0, starsTotal: 0,
@@ -122,8 +130,9 @@ const Game = {
         isSliding: false, slideDx: 0, slideDy: 0,
         pendingDiving: null,  // D4: deferred diving state (null/true/false)
         isFinalizing: false,  // D3: re-entry guard for water push
-        bumpTimer: 0          // D9: shore gate bump animation counter
+        bumpTimer: 0, pendingUnlock: null, hasEggs: false
     },
+    showTestLevels: false,
     inputKeys: { up: false, down: false, left: false, right: false },
 
     // === Helpers ===
@@ -133,8 +142,11 @@ const Game = {
     // Tile 43 is a non-walkable bank/edge tile.
     // Tile 45 is converted to a separate leaf entity during level load.
     isWater(id) { return id === 44 || id === 46 || id === 47 || (id >= 48 && id <= 52); },
-    isSolid(id) { return id >= 0 && id <= 6; },
-    isLandWalkable(id) { return id >= 7 && id <= 42; },
+    isSolid(id) { return !this.isLandWalkable(id) && !this.isWater(id) && id !== 45; },
+    isLandWalkable(id) {
+        if (this.state.ruleset === 'pc') return PC_TILE_TYPES[id] === 1 || (id >= 26 && id <= 31) || (id >= 39 && id <= 41);
+        return id >= 7 && id <= 42;
+    },
     dirFromDelta(dx, dy) { return dx === -1 ? DIR.LEFT : dx === 1 ? DIR.RIGHT : dy === -1 ? DIR.UP : DIR.DOWN; },
     leafDirFromDelta(dx, dy) { return dx === -1 ? LEAF_DIR.LEFT : dx === 1 ? LEAF_DIR.RIGHT : dy === -1 ? LEAF_DIR.UP : LEAF_DIR.DOWN; },
 
@@ -203,24 +215,25 @@ const Game = {
         window.addEventListener('resize', () => this.resizeGameViewport());
     },
 
-    getLevelIds() {
-        if (!LEVELS) return [];
-        return Object.keys(LEVELS).sort((a, b) => {
-            const [ap, al] = a.split('-').map(Number), [bp, bl] = b.split('-').map(Number);
-            return ap !== bp ? ap - bp : al - bl;
-        });
+    getLevelIds(includeTests = this.showTestLevels) {
+        return LEVEL_ORDER.filter(id => includeTests || !LEVEL_META[id].test);
+    },
+    toggleTestLevels(show) {
+        this.showTestLevels = show;
+        this.renderMenu();
     },
 
     renderMenu() {
         const grid = document.getElementById('level-grid'); grid.innerHTML = '';
-        let lp = 0;
+        let lp = '';
         for (const id of this.getLevelIds()) {
-            const pk = Number(id.split('-')[0]);
-            if (pk !== lp) { lp = pk; const h = document.createElement('div'); h.className = 'pack-header'; h.textContent = `Pack ${pk}: ${PACK_NAMES[pk]||''}`; grid.appendChild(h); }
+            const meta = LEVEL_META[id];
+            if (meta.group !== lp) { lp = meta.group; const h = document.createElement('div'); h.className = 'pack-header'; h.textContent = meta.groupLabel; grid.appendChild(h); }
             const rec = SaveManager.get(id);
             const card = document.createElement('div');
             card.className = `lvl-card ${rec ? 'passed' : ''}`;
-            let html = `<div class="lvl-num">${id.split('-')[1]}</div>`;
+            card.title = meta.source || meta.label;
+            let html = `<div class="lvl-num">${meta.label}</div>`;
             if (rec) {
                 html += `<div class="lvl-stats">${rec.steps} · ${(rec.time/1000).toFixed(1)}s</div>`;
                 if (rec.history) html += `<div class="lvl-replay" data-id="${id}" title="Replay">▶</div>`;
@@ -248,10 +261,11 @@ const Game = {
         const s = this.state;
         s.currentLevel = id; s.gameMode = mode;
         s.stepCount = 0; s.lastMoveDir = null; s.gameTime = 0; s.isPaused = false;
+        document.getElementById('btn-pause').innerText = 'II';
         s.inputHistory = ''; s.isDive = false; s.isDiving = false; s.isOnMagicLeaf = false; s.justEnteredWater = false; s.isSliding = false; s.slideDx = 0; s.slideDy = 0; s.leafEntities = []; s.onLeafIndex = -1; s.pendingLeafPush = null;
         s.animation.isActive = false; s.animation.type = 'IDLE'; s.animation.timer = 0;
         s.lastInputTime = 0; s.exitAnimFrame = 0;
-        s.pendingDiving = null; s.isFinalizing = false; s.bumpTimer = 0;
+        s.pendingDiving = null; s.isFinalizing = false; s.bumpTimer = 0; s.pendingUnlock = null;
         this.tideFrame = 0; this.frameTick = 0;
         this.inputKeys = { up: false, down: false, left: false, right: false };
         s.actionQueue = []; s.replayStack = [];
@@ -264,12 +278,14 @@ const Game = {
         this.updateHUD();
     },
     restart() { this.startLevel(this.state.currentLevel); },
-    nextLevel() { const ids = this.getLevelIds(); const i = ids.indexOf(this.state.currentLevel); this.startLevel(ids[(i+1)%ids.length]); },
+    nextLevel() { const ids = this.getLevelIds(this.showTestLevels || LEVEL_META[this.state.currentLevel]?.test); const i = ids.indexOf(this.state.currentLevel); this.startLevel(ids[(i+1)%ids.length]); },
 
     // --- Multi-format level parser (BC2 style) ---
 
     // Entry point: dispatches by type
     parseLevel(entry, id) {
+        this.state.ruleset = (typeof entry === 'object' && entry.ruleset) || LEVEL_META[id]?.ruleset || 'mobile';
+        if (!['pc', 'mobile'].includes(this.state.ruleset)) throw new Error('Unknown ruleset');
         if (typeof entry === 'string') {
             // Classic hex string: "00000100aabb..." — width=16, offset=4
             const bytes = this._decodeHex(entry);
@@ -296,12 +312,12 @@ const Game = {
     _parseLevelBytes(bytes, { width, height, dataOffset, levelId }) {
         const s = this.state;
         s.width = width; s.height = height;
-        s.mapData = []; s.starsTotal = 0; s.starsCollected = 0; s.lastMoveDir = null;
+        s.mapData = []; s.starsTotal = 0; s.starsCollected = 0; s.hasEggs = false; s.lastMoveDir = null;
         s.keys = { r: 0, y: 0, b: 0 }; s.isDive = false; s.isDiving = false;
         s.isOnMagicLeaf = false; s.justEnteredWater = false;
         s.isSliding = false; s.slideDx = 0; s.slideDy = 0;
         s.leafEntities = []; s.onLeafIndex = -1; s.pendingLeafPush = null;
-        s.pendingDiving = null; s.isFinalizing = false; s.bumpTimer = 0;
+        s.pendingDiving = null; s.isFinalizing = false; s.bumpTimer = 0; s.pendingUnlock = null;
         let found = false;
         for (let y = 0; y < height; y++) {
             const row = [];
@@ -309,7 +325,8 @@ const Game = {
                 const tid = bytes[dataOffset + y * width + x];
                 row.push(tid);
                 if (tid === 18) { s.bobby.gridX = x; s.bobby.gridY = y; s.bobby.direction = DIR.DOWN; found = true; }
-                if (tid === 24 || tid === 52) s.starsTotal++;
+                if (tid === 24 || tid === 52 || tid === 62) s.starsTotal++;
+                if (tid === 62) s.hasEggs = true;
             }
             s.mapData.push(row);
         }
@@ -330,17 +347,13 @@ const Game = {
         const rows = entry.rows;
         if (!Array.isArray(rows) || rows.length === 0) throw new Error('rows must be non-empty array');
         const height = rows.length;
-        const width = rows[0].length;
-        if (width <= 0) throw new Error('rows[0] is empty');
-        for (let y = 0; y < height; y++) {
-            if (typeof rows[y] !== 'string') throw new Error(`rows[${y}] not string`);
-            if (rows[y].length !== width) throw new Error(`rows[${y}] length ${rows[y].length} ≠ ${width} (not rectangular)`);
-        }
         const legend = Object.assign({}, BC3_LEGEND, entry.legend || {});
         const ids = [];
-        let i = 0;
+        let width = null;
         for (let y = 0; y < height; y++) {
-            for (let x = 0; x < width; x++) {
+            if (typeof rows[y] !== 'string') throw new Error(`rows[${y}] not string`);
+            const start = ids.length;
+            for (let x = 0; x < rows[y].length; x++) {
                 const ch = rows[y][x];
                 if (ch === '{') {
                     // Multi-char code: {XX}
@@ -355,19 +368,26 @@ const Game = {
                     ids.push(legend[ch]);
                 }
             }
+            const cells = ids.length - start;
+            if (width === null) width = cells;
+            if (!cells || cells !== width) throw new Error(`rows[${y}] is empty or not rectangular`);
         }
+        if (ids.some(id => !Number.isInteger(id) || id < 0 || id > 95)) throw new Error('Invalid tile ID');
         return this._parseLevelBytes(new Uint8Array(ids), { width, height, dataOffset: 0, levelId });
     },
 
     _decodeHex(hex) {
-        return new Uint8Array(hex.replace(/\s+/g, '').match(/.{1,2}/g).map(b => parseInt(b, 16)));
+        const clean = hex.replace(/\s+/g, '');
+        if (!clean || clean.length % 2 || !/^[0-9a-f]+$/i.test(clean)) throw new Error('Invalid hex map');
+        return new Uint8Array(clean.match(/.{2}/g).map(b => parseInt(b, 16)));
     },
 
     // === Game loop ===
+    scheduleFrame() { requestAnimationFrame(this.gameLoop.bind(this)); },
     gameLoop(ts) {
         const dt = ts - this.lastFrameTime; this.lastFrameTime = ts;
-        if (this.state.gameMode === 'MENU') { requestAnimationFrame(this.gameLoop.bind(this)); return; }
-        if (!this.state.isPaused) {
+        if (this.state.gameMode === 'MENU') { this.scheduleFrame(); return; }
+        if (!this.state.isPaused && !['DEAD', 'WON'].includes(this.state.gameMode)) {
             const gdt = dt * this.state.timeScale;
             if (this.state.gameMode === 'PLAY' && this.state.animation.type !== 'WIN') this.state.gameTime += gdt;
             const leafBusy = this.leafIsCarryingBobby();
@@ -392,10 +412,11 @@ const Game = {
             if (this.state.bumpTimer > 0) this.state.bumpTimer = Math.max(0, this.state.bumpTimer - gdt / 16);
         }
         this.render(); this.updateHUD();
-        requestAnimationFrame(this.gameLoop.bind(this));
+        this.scheduleFrame();
     },
 
     queueMove(dx, dy) {
+        if (!['PLAY', 'REPLAY'].includes(this.state.gameMode) || this.state.isPaused) return;
         this.state.lastInputTime = Date.now();
         this.state.bobby.direction = dx===-1?DIR.LEFT:dx===1?DIR.RIGHT:dy===-1?DIR.UP:DIR.DOWN;
         this.state.actionQueue.push({ type:'MOVE', dx, dy, isManual:true, recordChar: dx===-1?'l':dx===1?'r':dy===-1?'u':'d' });
@@ -492,7 +513,41 @@ const Game = {
     },
 
     canMove(dx, dy) {
-        return this.canMoveJava(dx, dy);
+        return this.state.ruleset === 'pc' ? this.canMovePC(dx, dy) : this.canMoveJava(dx, dy);
+    },
+
+    // PC movement decision, EXE VA 0x50FBEF..0x510456. Keep mobile rules separate.
+    canMovePC(dx, dy) {
+        const s = this.state, x = s.bobby.gridX, y = s.bobby.gridY;
+        const nx = x + dx, ny = y + dy;
+        s.pendingDiving = null; s.pendingUnlock = null; s.isOnMagicLeaf = false;
+        if (nx < 0 || ny < 0 || nx >= s.width || ny >= s.height) return false;
+        const cur = s.mapData[y][x], next = s.mapData[ny][nx], dir = this.dirFromDelta(dx, dy);
+        const leaf = this.hasLeafAt(nx, ny);
+        if (leaf && s.isDiving) return false;
+        if (cur >= 26 && cur <= 31 && !this.canCarouselExit(cur, dir)) return false;
+        if (!leaf && PC_BANK_BLOCKED[cur]?.includes(dir)) return false;
+        const gateDir = {20: DIR.DOWN, 21: DIR.LEFT, 22: DIR.UP, 23: DIR.RIGHT};
+        if (!leaf && gateDir[cur] === dir) {
+            if (s.isDive) { s.pendingDiving = this.isWater(next); return true; }
+            s.bumpTimer = 32;
+        }
+        if (this.isOneWay(next) && gateDir[next] === (dir + 2) % 4) {
+            s.pendingDiving = false; return true;
+        }
+        // Unlike the mobile implementation, this PC branch does not reject
+        // entering a current against its direction; arrival still forces movement.
+        if (s.isDiving) return PC_TILE_TYPES[next] === 2 && !this.leafBlocksWaterAt(nx, ny);
+        if (PC_TILE_TYPES[next] === 1) return true;
+        if (next >= 26 && next <= 31) return this.canCarouselEnter(next, dir);
+        const key = {39: 'r', 40: 'y', 41: 'b'}[next];
+        if (key && s.keys[key] > 0) {
+            // PC opens the lock first and returns without moving or consuming the key.
+            s.pendingUnlock = {x: nx, y: ny};
+            return false;
+        }
+        if (leaf) { s.isOnMagicLeaf = true; return true; }
+        return false;
     },
 
     // Check if there's a leaf entity at grid position (x,y)
@@ -630,6 +685,7 @@ const Game = {
     // ================================================================
     executeMove(dx, dy, isManual, rec) {
         const s = this.state;
+        if (!['PLAY', 'REPLAY'].includes(s.gameMode) || s.isPaused) return;
         const nx = s.bobby.gridX + dx, ny = s.bobby.gridY + dy;
         const moveDir = this.dirFromDelta(dx, dy);
         s.bobby.direction = moveDir;
@@ -642,6 +698,11 @@ const Game = {
 
         // Collision check (sets s.isDiving, s.isOnMagicLeaf as side effects)
         if (!this.canMove(dx, dy)) {
+            if (s.pendingUnlock) {
+                const {x, y} = s.pendingUnlock;
+                s.mapData[y][x] = 7; s.pendingUnlock = null;
+                if (isManual && s.gameMode === 'PLAY' && rec) s.inputHistory += rec;
+            }
             if (!isManual) s.isSliding = false;
             return;
         }
@@ -714,20 +775,22 @@ const Game = {
         if (tid === 42) { s.isDive = true; s.mapData[y][x] = 7; }
 
         // Keys (36-38): pickup
-        if (tid === 36) { s.keys.r++; s.mapData[y][x] = 7; }
-        if (tid === 37) { s.keys.y++; s.mapData[y][x] = 7; }
-        if (tid === 38) { s.keys.b++; s.mapData[y][x] = 7; }
+        if (tid === 36) { s.keys.r = s.ruleset === 'pc' ? 1 : s.keys.r + 1; s.mapData[y][x] = 7; }
+        if (tid === 37) { s.keys.y = s.ruleset === 'pc' ? 1 : s.keys.y + 1; s.mapData[y][x] = 7; }
+        if (tid === 38) { s.keys.b = s.ruleset === 'pc' ? 1 : s.keys.b + 1; s.mapData[y][x] = 7; }
 
         // Locks (39-41): consume key
-        if (tid === 39) { s.keys.r--; s.mapData[y][x] = 7; }
-        if (tid === 40) { s.keys.y--; s.mapData[y][x] = 7; }
-        if (tid === 41) { s.keys.b--; s.mapData[y][x] = 7; }
+        if (tid === 39) { if (s.ruleset !== 'pc') s.keys.r--; s.mapData[y][x] = 7; }
+        if (tid === 40) { if (s.ruleset !== 'pc') s.keys.y--; s.mapData[y][x] = 7; }
+        if (tid === 41) { if (s.ruleset !== 'pc') s.keys.b--; s.mapData[y][x] = 7; }
 
         // Stars (24): collect → 25
         if (tid === 24) { s.starsCollected++; s.mapData[y][x] = 25; }
 
         // Underwater star (52): collect → 44 (no dive equipment check in Java!)
         if (tid === 52) { s.starsCollected++; s.mapData[y][x] = 44; }
+        // PC egg leaves tile 63: it may be left, but cannot be entered again.
+        if (tid === 62) { s.starsCollected++; s.mapData[y][x] = 63; }
 
         // Magic leaf entity: Bobby arrived at a leaf position
         // Map tile is 44 (water), but leaf entity exists here
@@ -751,7 +814,7 @@ const Game = {
         if (tid >= 48 && tid <= 51 && s.isDiving) {
             const pdx = tid === 50 ? 1 : tid === 51 ? -1 : 0;
             const pdy = tid === 48 ? 1 : tid === 49 ? -1 : 0;
-            if (this.canMoveJava(pdx, pdy)) {
+            if (this.canMove(pdx, pdy)) {
                 const nx2 = s.bobby.gridX + pdx, ny2 = s.bobby.gridY + pdy;
                 s.bobby.direction = this.dirFromDelta(pdx, pdy);
                 const a = s.animation;
@@ -805,12 +868,13 @@ const Game = {
         const a = this.state.animation; a.timer += gdt;
         if (a.type === 'MOVE') { if (a.timer >= this.getAnimSpeed()) this.finalizeMove(); }
         else if (a.type === 'DEATH') {
-            if (a.timer > 800) { a.isActive = false; a.type = 'IDLE'; this.showMsg('Failed','You hit a trap!',true,false); }
+            if (a.timer > 800) { a.isActive = false; a.type = 'IDLE'; this.state.gameMode = 'DEAD'; this.state.actionQueue = []; this.showMsg('Failed','You hit a trap!',true,false); }
         }
         else if (a.type === 'WIN') {
             if (a.timer > 900) {
                 a.isActive = false;
                 if (this.state.gameMode === 'PLAY') SaveManager.submit(this.state.currentLevel, this.state.gameTime, this.state.stepCount, this.state.inputHistory);
+                this.state.gameMode = 'WON'; this.state.actionQueue = [];
                 this.renderMenu(); this.showMsg('Success!','Level complete!',false,true);
             }
         }
@@ -843,7 +907,9 @@ const Game = {
                     if (id === 19 && allStars && s.exitAnimFrame > 0) {
                         ctx.drawImage(ts, (s.exitAnimFrame + 4) * 32, 6 * 32, 32, 32, px, py, DSZ, DSZ);
                     } else {
-                        ctx.drawImage(ts, (id % 8) * 32, (id >> 3) * 32, 32, 32, px, py, DSZ, DSZ);
+                        // Raw PC IDs 53..55 must not alias the mobile exit animation frames.
+                        const terrain = id >= 53 ? Assets.imgs.pcTiles : ts;
+                        if (terrain) ctx.drawImage(terrain, (id % 8) * 32, (id >> 3) * 32, 32, 32, px, py, DSZ, DSZ);
                     }
                 }
 
@@ -942,7 +1008,16 @@ const Game = {
 
     // === Input ===
     bindInputEvents() {
-        const set = (k, v) => { this.inputKeys[k] = v; };
+        const set = (k, v) => {
+            // Preserve a quick tap even when press and release fall between game ticks.
+            if (v && !this.inputKeys[k] && !this.state.animation.isActive &&
+                !this.state.isSliding && !this.state.actionQueue.length &&
+                !this.state.leafEntities.some(leaf => leaf.dist > 0)) {
+                const delta = {up:[0,-1], down:[0,1], left:[-1,0], right:[1,0]}[k];
+                this.queueMove(...delta);
+            }
+            this.inputKeys[k] = v;
+        };
         window.onkeydown = e => {
             if (e.key==='r'||e.key==='R') { e.preventDefault(); this.restart(); return; }
             if (this.state.animation.type === 'DEATH') return;
@@ -972,6 +1047,8 @@ const Game = {
             b.ontouchstart = e => { e.preventDefault(); set(key,true); };
             b.ontouchend = e => { e.preventDefault(); set(key,false); };
             b.onmousedown = () => set(key,true); b.onmouseup = () => set(key,false);
+            // Keyboard and assistive activation can emit click without a mouse press.
+            b.onclick = e => { if (e.detail === 0) { set(key,true); set(key,false); } };
         };
         bind('btn-up','up'); bind('btn-down','down'); bind('btn-left','left'); bind('btn-right','right');
     },
@@ -983,6 +1060,7 @@ const Game = {
         document.getElementById('btn-speed').innerText = 'x' + s.timeScale;
     },
     togglePause() {
+        if (!['PLAY', 'REPLAY'].includes(this.state.gameMode)) return;
         if (this.state.animation.isActive && this.state.animation.type !== 'MOVE') return;
         this.state.isPaused = !this.state.isPaused;
         const btn = document.getElementById('btn-pause');
@@ -1018,7 +1096,10 @@ const Game = {
 
     updateHUD() {
         const s = this.state;
-        document.getElementById('disp-level').innerText = s.currentLevel;
+        const meta = LEVEL_META[s.currentLevel];
+        document.getElementById('disp-level').innerText = `${s.ruleset === 'pc' ? 'PC ' : ''}${meta?.label || s.currentLevel}`;
+        const collectibleIcon = document.getElementById('collectible-icon');
+        if (collectibleIcon) collectibleIcon.innerText = s.hasEggs ? '🥚' : '★';
         document.getElementById('disp-stars').innerText = `${s.starsCollected}/${s.starsTotal}`;
         const dot = (id,n) => { const el = document.getElementById(id); if (el) el.classList.toggle('on', n>0); };
         // D10: Key sprites from hud.png (Java: a.java lines 1486-1499)

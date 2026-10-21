@@ -1,19 +1,27 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Bobby Carrot 3: Evolution</title>
+    <title>Bobby Carrot 3 · 完整 172 关</title>
     <link rel="stylesheet" href="css/style.css">
 </head>
 
 <body>
+    <header id="record-mode-bar" class="record-mode-bar">
+        <label class="record-mode-toggle" for="machine-mode">
+            <input type="checkbox" id="machine-mode" role="switch" onchange="BobbyRecording.setMachineMode(this.checked)">
+            <span>显示机器求解路线</span>
+        </label>
+        <span id="record-mode-description" role="status">玩家模式 · 记录你的通关成绩</span>
+    </header>
     <div id="menu-screen">
         <h1 style="color:#e67e22;">BOBBY CARROT 3</h1>
-        <div class="save-controls">
-            <button class="btn-main" onclick="app.exportSave()">📤 Export Save</button>
-            <button class="btn-main" onclick="document.getElementById('file-input').click()">📥 Import Save</button>
+        <p class="release-note">完整 172 关 · 166 个 PC 关卡 + 6 个入门关</p>
+        <div class="save-controls" id="player-save-controls">
+            <button class="btn-main" onclick="app.exportSave()">📤 导出玩家存档</button>
+            <button class="btn-main" onclick="document.getElementById('file-input').click()">📥 导入玩家存档</button>
             <input type="file" id="file-input" style="display:none" onchange="app.importSave(this)">
         </div>
         <div class="level-grid-wrapper">
@@ -26,7 +34,7 @@
                 <div class="hud-row">
                     <span>LEVEL <b id="disp-level">1-1</b></span>
                     <span id="replay-badge" class="replay-badge hidden">REPLAY</span>
-                    <span style="margin-left:10px">★ <b id="disp-stars">0/0</b></span>
+                    <span style="margin-left:10px"><span id="collectible-icon">★</span> <b id="disp-stars">0/0</b></span>
                 </div>
                 <div class="keys-panel">
                     <canvas id="k-r" class="key-icon" width="15" height="25" title="Red Key"></canvas>
@@ -41,7 +49,10 @@
                 <div class="hud-controls">
                     <button id="btn-speed" class="btn-mini" onclick="app.toggleSpeed()">x1</button>
                     <button id="btn-pause" class="btn-mini" onclick="app.togglePause()">II</button>
+                    <button id="btn-machine-demo" class="btn-mini hidden" onclick="BobbyRecording.play(app.state.currentLevel)">▶ 机器演示</button>
+                    <button class="btn-mini" onclick="app.showMenu()">菜单</button>
                 </div>
+                <span id="demo-status" role="status"></span>
             </div>
         </div>
         <div id="game-container">
@@ -69,6 +80,8 @@
     </div>
     <script src="js/levels.js"></script>
     <script src="js/game.js"></script>
+    <script src="js/solutions.js"></script>
+    <script src="js/replay.js"></script>
 </body>
 
 </html>

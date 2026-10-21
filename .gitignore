@@ -21,3 +21,15 @@ desktop.ini
 # Claude / AI assistant
 .claude/
 CLAUDE.md
+
+# Local research and recordings do not belong in the website repository.
+batch/
+cpp/
+docs/
+results/
+tests/
+tools/
+videos/
+*.exe
+*.mp4
+*.webm
